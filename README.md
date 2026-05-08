@@ -94,13 +94,106 @@ npm install -g https://mirrors.cloud.tencent.com/npm/@anthropic-ai/claude-code/-
 
 ---
 
-## 后续计划 (待补齐)
+## 本地研究 / 编程指南
 
-如果你想让它跑起来，建议按以下步骤尝试：
-1. 添加 `package.json` 并配置依赖。
-2. 补齐构建工具链。
-3. 处理 `bun:bundle` 宏与 feature flags。
-4. 验证核心命令的运行情况。
+> 这是一份"源码考古"项目，**不能直接 `node cli.js` 跑起来**——主要是因为：
+> - 51 万行源码里有 196 个文件依赖 `bun:bundle` 这个 Bun 编译期虚拟模块，构建时由 Bun 把 `feature('XYZ')` 内联成布尔常量做死代码消除；
+> - `MACRO.VERSION` 这类标识符也是构建期注入；
+> - 仓库里 `node_modules/` 是被裁剪过的（没有 `package.json`、没有 `.d.ts`），是为方便阅读，不是装好的依赖树。
+>
+> 所以本仓库当前定位是 **"可以本地阅读 + 本地修改 + 本地静态分析"**，要让某条路径真正运行起来需要你自己解决构建宏的问题。
+
+### Step 1 — 准备环境
+
+```shell
+# 推荐 Node ≥ 20，pnpm 或 npm 都行
+node --version
+
+# 克隆后进入目录
+git clone https://github.com/ponponon/claude_code_src
+cd claude_code_src
+```
+
+仓库里已经预置了：
+
+| 文件 | 作用 |
+| --- | --- |
+| `package.json` | 推断出的依赖清单（版本多为 `*`，按需收紧） |
+| `tsconfig.json` | 给 IDE 提供模块解析、JSX、`bun:bundle` 路径映射 |
+| `src/types/bun-bundle.d.ts` | `bun:bundle` 的本地类型 stub，让 `feature()` 不再红线 |
+| `.gitignore` | 防止后续误提交 `node_modules` / 临时文件 |
+
+### Step 2 — 安装依赖（用于跳转和类型检查）
+
+仓库里现有的 `node_modules/` 已经被裁过，不能用作真依赖。**重装一次**：
+
+```shell
+# 先把已跟踪的 node_modules 从 git index 移除（不删除磁盘文件，仅停止跟踪）
+git rm -r --cached node_modules
+rm -rf node_modules
+
+# 真正安装
+npm install
+# 或
+pnpm install
+```
+
+> ⚠️ `node_modules/` 目前被纳入了 git 历史（约 29 MB）。`git rm --cached` 只影响后续提交，历史里的体积仍在；如果你在意，需要 `git filter-repo` 或 `bfg` 重写历史，**这是破坏性操作，自己评估**。
+
+### Step 3 — 让 IDE 真正能用
+
+在 VS Code / Cursor / WebStorm 里打开根目录后：
+
+1. **走 Workspace TypeScript**——VS Code 命令面板 → `TypeScript: Select TypeScript Version` → 选 `Use Workspace Version`。
+2. 验证：随便打开 `src/entrypoints/cli.tsx`，悬停 `feature('DAEMON')`，应该能看到 `feature(flag: string): boolean` 的签名。
+3. 跑一次类型检查（不会通过，但能看到真问题分布）：
+
+   ```shell
+   npm run typecheck   # 等价于 tsc --noEmit
+   ```
+
+   预期会有大量 "Cannot find module" 报错（@ant/* 是 Anthropic 内部包），以及 `MACRO` 相关报错——这些是**结构性差异**，不是你的环境坏了。
+
+### Step 4 — 在本地"做编程"的几种姿势
+
+按由浅到深排：
+
+**(a) 当作只读知识库——最常见也最有价值**
+- `grep -rn "feature('XXX'" src` 找到某个特性的 gate 点；
+- `src/entrypoints/cli.tsx` 看启动分支（`--version`, `--dump-system-prompt`, `--computer-use-mcp`, `daemon` 等 fast-path 怎么走）；
+- `src/commands/` 看每个内建命令的注册结构；
+- `src/tools/` 是 BashTool / EditTool / TaskTool / WebFetchTool 等的实现——研究"Agent 怎么写一个工具"看这里最快。
+
+**(b) 改单个文件做实验**
+- 只改一个不依赖 `bun:bundle` 的纯函数文件，比如 `src/utils/` 里的格式化、解析工具；
+- 用 `vitest` / `tsx` 单跑：
+
+  ```shell
+  npx tsx -e "import { foo } from './src/utils/yourFile.js'; console.log(foo(...))"
+  ```
+
+  注意：源码里 import 路径常带 `.js` 后缀（ESM 风格），跑的时候需要 `tsx` 或 Node `--experimental-specifier-resolution=node`。
+
+**(c) 真正构建出来跑（高难度，自担成本）**
+1. 写一个 transformer 把 `feature('X')` 替换成 `true` / `false`（用 esbuild plugin 或 ts-morph）；
+2. 把 `MACRO.VERSION` 之类标识符注入成字符串字面量；
+3. 用 `bun build` 或 `esbuild --bundle` 输出单文件；
+4. 缺失的私有包（`@ant/*`、`@anthropic-ai/sandbox-runtime`）写空 stub 顶过去。
+
+   这条路工作量很大，**官方 `cli.js` 已经是构建产物，没必要重构**——除非你的目标就是研究构建链本身。
+
+### Step 5 — 推荐的研究切入点
+
+| 想看什么 | 看哪里 |
+| --- | --- |
+| 启动 / fast-path 路由 | `src/entrypoints/cli.tsx` |
+| 子命令体系 | `src/commands/`, `src/commands.ts` |
+| 工具调用框架 | `src/Tool.ts`, `src/tools/` |
+| MCP 集成 | `src/services/`（找 `mcp` 关键字） |
+| 终端 UI | `src/components/`, `src/ink/` |
+| 权限 / 钩子 | `src/types/permissions.ts`, `src/types/hooks.ts` |
+| 后台任务 / Daemon | `src/coordinator/`, `src/remote/` |
+| Skills / Plugins 装载 | `src/skills/`, `src/plugins/` |
 
 ---
 
