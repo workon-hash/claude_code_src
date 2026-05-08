@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build output
+dist/
+build/
+out/
+*.tsbuildinfo
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Env / secrets
+.env
+.env.local
+.env.*.local
+
+# Local Claude Code state
+.claude/
+.anthropic/
+
+# Tarballs (the recovery archive is intentionally tracked once;
+# new tarballs should not be committed)
+*.tgz
+!claude-code-2.1.88.tgz
